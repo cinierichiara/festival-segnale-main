@@ -1,97 +1,126 @@
-const contenitore = document.querySelector("#event-grid");
+const EVENTI_CSV_URL =
+  "https://docs.google.com/spreadsheets/d/e/2PACX-1vSG7tGFJlc_t4Jze8RZmSEmwhL7OeL_mSQriqmYLoJWT5eoSQWMjLPvpjsEnmwzYE7OFVtVbdddIFbI/pub?gid=73337166&single=true&output=csv";
 
-function creaElemento(tag, classe, testo) {
+const SEDI_CSV_URL =
+  "https://docs.google.com/spreadsheets/d/e/2PACX-1vSG7tGFJlc_t4Jze8RZmSEmwhL7OeL_mSQriqmYLoJWT5eoSQWMjLPvpjsEnmwzYE7OFVtVbdddIFbI/pub?gid=0&single=true&output=csv";
+
+// Intestazioni attese:
+// eventi: titolo, data, ora, tipo, descrizione, sede_id, immagine, alt
+// sedi:   id, nome
+
+const contenitore = document.getElementById("event-grid");
+const stato = document.getElementById("programma-stato");
+
+function caricaCsv(url) {
+  return new Promise((resolve, reject) => {
+    Papa.parse(url, {
+      download: true,
+      header: true,
+      skipEmptyLines: true,
+      complete: (risultato) => {
+        if (risultato.errors.length > 0) {
+          reject(new Error("Errore durante la lettura del CSV."));
+          return;
+        }
+        resolve(risultato.data);
+      },
+      error: () => reject(new Error("Impossibile scaricare il CSV."))
+    });
+  });
+}
+
+function creaElemento(tag, testo, classe) {
   const elemento = document.createElement(tag);
   if (classe) elemento.className = classe;
-  if (testo) elemento.textContent = testo;
+  elemento.textContent = testo ?? "";
   return elemento;
 }
 
-function formattaData(data) {
-  const [anno, mese, giorno] = data.split("-");
-  const dataLocale = new Date(Number(anno), Number(mese) - 1, Number(giorno));
+function creaSchedaEvento(evento, sediPerId) {
+  const scheda = document.createElement("article");
+  scheda.className = "event-card";
 
-  return new Intl.DateTimeFormat("it-IT", {
-    day: "numeric",
-    month: "long"
-  }).format(dataLocale);
+  if (evento.immagine?.trim()) {
+    const immagine = document.createElement("img");
+    immagine.src = evento.immagine.trim();
+    immagine.alt = evento.alt?.trim() || evento.titolo || "Immagine dell’evento";
+    immagine.width = 900;
+    immagine.height = 600;
+    scheda.appendChild(immagine);
+  }
+
+  const corpo = document.createElement("div");
+  corpo.className = "event-body";
+
+  const dettagli = [evento.data, evento.ora, evento.tipo]
+    .map((valore) => valore?.trim())
+    .filter(Boolean)
+    .join(" · ");
+
+  corpo.appendChild(creaElemento("p", dettagli, "event-meta"));
+  corpo.appendChild(creaElemento("h3", evento.titolo?.trim()));
+  corpo.appendChild(creaElemento("p", evento.descrizione?.trim()));
+
+  const rigaSede = document.createElement("p");
+  rigaSede.className = "event-place";
+
+  const etichettaSede = document.createElement("strong");
+  etichettaSede.textContent = "Sede: ";
+
+  const nomeSede = sediPerId[String(evento.sede_id ?? "").trim()]
+    || "Sede non indicata";
+
+  rigaSede.append(etichettaSede, document.createTextNode(nomeSede));
+  corpo.appendChild(rigaSede);
+
+  scheda.appendChild(corpo);
+  return scheda;
 }
 
 async function caricaProgramma() {
-  if (!contenitore) {
-    console.error('Non trovo il contenitore con id "event-grid".');
+  if (!contenitore || !stato) {
+    console.error("Non trovo #event-grid o #programma-stato in programma.html.");
     return;
   }
 
-  contenitore.textContent = "Caricamento del programma…";
-
   try {
-    const [rispostaEventi, rispostaSedi] = await Promise.all([
-      fetch("dati/eventi.json"),
-      fetch("dati/sedi.json")
-    ]);
-
-    if (!rispostaEventi.ok || !rispostaSedi.ok) {
-      throw new Error("Non è stato possibile leggere uno o più file JSON.");
+    if (typeof Papa === "undefined") {
+      throw new Error("Papa Parse non è stato caricato.");
     }
+
+    stato.textContent = "Caricamento del programma…";
 
     const [eventi, sedi] = await Promise.all([
-      rispostaEventi.json(),
-      rispostaSedi.json()
+      caricaCsv(EVENTI_CSV_URL),
+      caricaCsv(SEDI_CSV_URL)
     ]);
 
-    if (!Array.isArray(eventi) || !Array.isArray(sedi)) {
-      throw new Error("Il formato dei file JSON non è valido.");
-    }
+    const sediPerId = Object.fromEntries(
+      sedi.map((sede) => [
+        String(sede.id ?? "").trim(),
+        String(sede.nome ?? "").trim()
+      ])
+    );
 
-    contenitore.replaceChildren();
+    const eventiValidi = eventi.filter((evento) => evento.titolo?.trim());
 
-    if (eventi.length === 0) {
-      contenitore.textContent = "Non ci sono eventi in programma.";
+    if (eventiValidi.length === 0) {
+      contenitore.replaceChildren();
+      stato.textContent = "Non ci sono eventi da mostrare.";
       return;
     }
 
-    const sediPerId = new Map(
-      sedi.map((sede) => [String(sede.id), sede])
+    const schede = eventiValidi.map((evento) =>
+      creaSchedaEvento(evento, sediPerId)
     );
 
-    eventi.forEach((evento) => {
-      const sede = sediPerId.get(String(evento.sede_id));
-      const card = creaElemento("article", "event-card");
-
-      if (evento.immagine) {
-        const immagine = document.createElement("img");
-        immagine.src = evento.immagine;
-        immagine.alt = evento.immagine_alt ?? "";
-        immagine.loading = "lazy";
-        card.append(immagine);
-      }
-
-      const corpo = creaElemento("div", "event-body");
-      const categoria = creaElemento("p", "event-meta", evento.categoria ?? "");
-      const titolo = creaElemento("h3", "", evento.titolo ?? "Evento");
-      const descrizione = creaElemento("p", "", evento.descrizione ?? "");
-      const dataOra = [evento.data ? formattaData(evento.data) : "", evento.orario]
-        .filter(Boolean)
-        .join(" · ");
-
-      const data = creaElemento("p", "event-meta", dataOra);
-      const luogo = creaElemento(
-        "p",
-        "event-place",
-        sede
-          ? `${sede.nome} — ${sede.indirizzo}`
-          : "Sede da definire"
-      );
-
-      corpo.append(categoria, titolo, descrizione, data, luogo);
-      card.append(corpo);
-      contenitore.append(card);
-    });
+    contenitore.replaceChildren(...schede);
+    stato.textContent = "";
   } catch (errore) {
     console.error("Errore nel caricamento del programma:", errore);
-    contenitore.textContent =
-      "Non è stato possibile caricare il programma. Controlla i file e riprova.";
+    contenitore.replaceChildren();
+    stato.textContent =
+      "Non è stato possibile caricare il programma. Riprova più tardi.";
   }
 }
 
